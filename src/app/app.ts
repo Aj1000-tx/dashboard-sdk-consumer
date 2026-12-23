@@ -1,6 +1,6 @@
 ﻿import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subject, switchMap } from 'rxjs';
+import { EMPTY, Subject, catchError, switchMap } from 'rxjs';
 import {
   DashboardDataOrchestratorService,
   DashboardDataSourceError,
@@ -82,6 +82,42 @@ import {
           <pre class="orchestrator-check__json">{{ testCDataJson() }}</pre>
         }
       </section>
+
+      <section class="orchestrator-check" aria-labelledby="real-api-check-heading">
+        <div class="orchestrator-check__header">
+          <h2 id="real-api-check-heading">Real FastAPI Integration (Test D)</h2>
+          <button type="button" (click)="reloadTestD()">Retry current request</button>
+        </div>
+
+        <p class="orchestrator-check__sources">
+          Source: <code>licenses</code> (<code>http://127.0.0.1:8001/api/licenses</code>) with
+          <code>filterBindings</code> mapping <code>district</code> to query param
+          <code>district</code>. Uses <code>Subject</code> + <code>switchMap</code> (latest wins).
+        </p>
+
+        <uds-dashboard-filters
+          [filters]="testDFilters"
+          [values]="testDFilterValues()"
+          (filtersChange)="onTestDFiltersChange($event)"
+        />
+
+        <p class="orchestrator-check__sources">
+          Selected district: <code>{{ testDSelectedDistrict() }}</code>
+        </p>
+
+        @if (testDLoading()) {
+          <p role="status">Loading real API data...</p>
+        } @else if (testDError(); as error) {
+          <p class="orchestrator-check__error" role="alert">{{ error }}</p>
+        } @else if (testDData()) {
+          <p class="orchestrator-check__status" role="status">
+            Real API request completed —
+            <code>summary.totalLicenses</code>: {{ testDTotalLicenses() }},
+            <code>districts</code> count: {{ testDDistrictCount() }}
+          </p>
+          <pre class="orchestrator-check__json">{{ testDDataJson() }}</pre>
+        }
+      </section>
     </main>
   `,
   styles: [
@@ -152,6 +188,7 @@ export class App implements OnInit {
   private readonly orchestrator = inject(DashboardDataOrchestratorService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly testCFilterChanges$ = new Subject<DashboardFilterValues>();
+  private readonly testDFilterChanges$ = new Subject<DashboardFilterValues>();
 
   readonly config: DashboardConfig = {
     title: 'Separate Angular Consumer',
@@ -277,6 +314,57 @@ export class App implements OnInit {
     ],
   };
 
+  readonly testDFilters: DashboardFilter[] = [
+    {
+      key: 'district',
+      label: 'District',
+      type: 'dropdown',
+      options: [
+        { label: 'All Districts', value: 'all' },
+        { label: 'Bhopal', value: 'Bhopal' },
+        { label: 'Indore', value: 'Indore' },
+        { label: 'Jabalpur', value: 'Jabalpur' },
+      ],
+      placeholder: 'Select district',
+    },
+  ];
+
+  readonly testDConfig: DashboardDataSourceDefinition = {
+    dataSources: [
+      {
+        id: 'licenses',
+        request: {
+          url: 'http://127.0.0.1:8001/api/licenses',
+          method: 'GET',
+        },
+        filterBindings: [
+          {
+            filterKey: 'district',
+            target: 'query',
+            paramName: 'district',
+          },
+        ],
+      },
+    ],
+    dataMappings: [
+      {
+        targetPath: 'summary.totalLicenses',
+        sourceId: 'licenses',
+        sourcePath: 'summary.totalLicenses',
+      },
+      {
+        targetPath: 'summary.selectedDistrict',
+        sourceId: 'licenses',
+        sourcePath: 'selectedDistrict',
+      },
+      {
+        targetPath: 'districts',
+        sourceId: 'licenses',
+        sourcePath: 'items',
+      },
+    ],
+  };
+
   readonly orchestratorLoading = signal(true);
   readonly orchestratorError = signal<string | null>(null);
   readonly orchestratorData = signal<DashboardData | null>(null);
@@ -285,6 +373,11 @@ export class App implements OnInit {
   readonly testCLoading = signal(true);
   readonly testCError = signal<string | null>(null);
   readonly testCData = signal<DashboardData | null>(null);
+
+  readonly testDFilterValues = signal<DashboardFilterValues>({ district: 'all' });
+  readonly testDLoading = signal(true);
+  readonly testDError = signal<string | null>(null);
+  readonly testDData = signal<DashboardData | null>(null);
 
   readonly combinedDataJson = computed(() =>
     JSON.stringify(this.orchestratorData(), null, 2),
@@ -323,9 +416,30 @@ export class App implements OnInit {
     return Array.isArray(districts) ? districts.length : 0;
   });
 
+  readonly testDSelectedDistrict = computed(() => {
+    const value = this.testDFilterValues()['district'];
+    return typeof value === 'string' ? value : 'all';
+  });
+
+  readonly testDDataJson = computed(() => JSON.stringify(this.testDData(), null, 2));
+
+  readonly testDTotalLicenses = computed(() => {
+    const summary = this.testDData()?.['summary'];
+    if (typeof summary === 'object' && summary !== null && 'totalLicenses' in summary) {
+      return String((summary as Record<string, unknown>)['totalLicenses']);
+    }
+    return 'missing';
+  });
+
+  readonly testDDistrictCount = computed(() => {
+    const districts = this.testDData()?.['districts'];
+    return Array.isArray(districts) ? districts.length : 0;
+  });
+
   ngOnInit(): void {
     this.loadOrchestratorData();
     this.setupTestC();
+    this.setupTestD();
   }
 
   loadOrchestratorData(): void {
@@ -392,5 +506,48 @@ export class App implements OnInit {
       });
 
     this.testCFilterChanges$.next(this.testCFilterValues());
+  }
+
+  onTestDFiltersChange(values: DashboardFilterValues): void {
+    this.testDFilterValues.set(values);
+    this.testDFilterChanges$.next(values);
+  }
+
+  reloadTestD(): void {
+    this.testDFilterChanges$.next(this.testDFilterValues());
+  }
+
+  private setupTestD(): void {
+    this.testDFilterChanges$
+      .pipe(
+        switchMap((values) => {
+          this.testDLoading.set(true);
+          this.testDError.set(null);
+
+          return this.orchestrator.load(this.testDConfig, values).pipe(
+            catchError((error: unknown) => {
+              if (error instanceof DashboardDataSourceError) {
+                this.testDError.set(`[sourceId: ${error.sourceId}] ${error.message}`);
+              } else if (error instanceof Error) {
+                this.testDError.set(error.message);
+              } else {
+                this.testDError.set('Failed to load real API data.');
+              }
+              this.testDLoading.set(false);
+              // Keep the outer Subject subscription alive so Retry can emit again.
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (combined) => {
+          this.testDData.set(combined);
+          this.testDLoading.set(false);
+        },
+      });
+
+    this.testDFilterChanges$.next(this.testDFilterValues());
   }
 }
