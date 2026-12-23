@@ -1,0 +1,7 @@
+{
+  "items": [
+    { "name": "Bhopal", "totalLicenses": 1200 },
+    { "name": "Indore", "totalLicenses": 980 },
+    { "name": "Jabalpur", "totalLicenses": 760 }
+  ]
+}
